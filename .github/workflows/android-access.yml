@@ -106,6 +106,7 @@ jobs:
       - name: اكتشاف الهاتف وتفعيل ADB عبر WiFi/USB
         shell: powershell
         run: |
+          $env:PATH = "$env:LOCALAPPDATA\Android\platform-tools;$env:LOCALAPPDATA\scrcpy;$env:PATH"
           Write-Host "--- Connected Android devices ---"
           adb devices
 
@@ -161,6 +162,7 @@ jobs:
         if: ${{ inputs.capture_screenshot }}
         shell: powershell
         run: |
+          $env:PATH = "$env:LOCALAPPDATA\Android\platform-tools;$env:LOCALAPPDATA\scrcpy;$env:PATH"
           adb shell screencap -p /sdcard/phone_screen.png
           adb pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
           adb shell rm /sdcard/phone_screen.png
