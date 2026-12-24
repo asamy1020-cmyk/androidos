@@ -44,8 +44,18 @@ jobs:
         env:
           TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
-          # اسم الجهاز يُؤخذ من المدخل الذي أدخلته عند تشغيل الوظيفة
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey="$env:TAILSCALE_AUTH_KEY" --hostname=${{ inputs.hostname }}
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          # إذا كان تلسكال مسجّلاً مسبقاً على الرانر نكتفي بضبط الاسم، وإلا نستخدم المفتاح السري إن وُجد
+          $status = & $ts status 2>&1
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "تلسكال متصل مسبقاً؛ جاري ضبط اسم الجهاز فقط..."
+            & $ts set --hostname=${{ inputs.hostname }}
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
+            & $ts up --authkey="$env:TAILSCALE_AUTH_KEY" --hostname=${{ inputs.hostname }}
+          } else {
+            Write-Error "تلسكال غير مسجّل ولا يوجد TAILSCALE_AUTH_KEY في Secrets. سجّل الدخول على الرانر أو أضف السر."
+            exit 1
+          }
 
   # ------------------------------------------------------------------
   # 2️⃣ تثبيت ADB و scrcpy (أدوات التحكم بالهاتف)
