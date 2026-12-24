@@ -125,41 +125,64 @@ jobs:
           $adbDir = "$env:LOCALAPPDATA\Android\platform-tools"
           $scrcpyExe = Get-ChildItem "$env:LOCALAPPDATA\scrcpy" -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           $env:PATH = "$adbDir;$($scrcpyExe.DirectoryName);$env:PATH"
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          $tsIp = (& $ts ip -4 | Select-Object -First 1)
           Write-Host "--- Connected Android devices ---"
           adb disconnect | Out-Null
           adb devices
+          $phoneIP = $null
+          $serial = $null
 
-          # Pick the physical USB device serial (ignore any network entries)
+          # ابحث عن جهاز USB حقيقي (تجاهل عنوانات الشبكة)
           $usb = (adb devices | Select-String '^[A-Za-z0-9]+\s+device' | ForEach-Object { ($_ -split '\s+')[0] } | Select-Object -First 1)
-          if (-not $usb) {
-            Write-Error "No USB Android device found."
-            exit 1
-          }
-          Write-Host "Using USB device: $usb"
 
-          # Switch ADB to TCP mode on port 5555
-          adb -s "$usb" tcpip 5555
-          Start-Sleep -Seconds 5
-
-          # Get the phone IP over WiFi
-          $ipOutput = adb -s "$usb" shell "ip addr show wlan0"
-          $ipMatch = $ipOutput | Select-String "inet\s+(\d+\.\d+\.\d+\.\d+)/"
-          if (-not $ipMatch) {
-            Write-Error "Could not detect phone IP. Enable USB Debugging and connect the phone to WiFi."
-            exit 1
+          if ($usb) {
+            # حالة USB: تحويل ADB إلى وضع TCP على المنفذ 5555
+            Write-Host "Using USB device: $usb"
+            adb -s "$usb" tcpip 5555
+            Start-Sleep -Seconds 5
+            $ipOutput = adb -s "$usb" shell "ip addr show wlan0"
+            $ipMatch = $ipOutput | Select-String "inet\s+(\d+\.\d+\.\d+\.\d+)/"
+            if (-not $ipMatch) {
+              Write-Error "Could not detect phone IP. Enable USB Debugging and connect the phone to WiFi."
+              exit 1
+            }
+            $phoneIP = $ipMatch.Matches.Groups[1].Value
+            $serial = $usb
+          } else {
+            # حالة TCP فقط: الهاتف اتصل سابقاً عبر USB وفعّل tcpip 5555 (مثلاً بعد إعادة تشغيل الرانر)
+            Write-Host "No USB device found; discovering phone via existing TCP path..."
+            # 1) اقرأ عنوان الهاتف من إعادة توجيه tailscale serve الحالية (الهدف وليس المستمع)
+            $serveOut = (& $ts serve status 2>$null) -join "`n"
+            $serveMatches = [regex]::Matches($serveOut, 'tcp://(\d+\.\d+\.\d+\.\d+):5555')
+            foreach ($m in $serveMatches) {
+              if ($m.Groups[1].Value -ne $tsIp) { $phoneIP = $m.Groups[1].Value }
+            }
+            # 2) إن لم توجد، اتصل عبر عنوان تلسكال لهذا الرانر (يعمل لأن serve ما زال موجهاً للهاتف)
+            if (-not $phoneIP) {
+              adb connect "${tsIp}:5555" | Out-Null
+              Start-Sleep -Seconds 2
+              $ipOutput = adb -s "${tsIp}:5555" shell "ip addr show wlan0" 2>$null
+              $ipMatch2 = $ipOutput | Select-String "inet\s+(\d+\.\d+\.\d+\.\d+)/"
+              if ($ipMatch2) { $phoneIP = $ipMatch2.Matches.Groups[1].Value }
+            }
+            if (-not $phoneIP) {
+              Write-Error "No USB device and no existing TCP path. Reconnect the phone via USB once (or plug it in) so tcpip 5555 can be re-enabled."
+              exit 1
+            }
           }
-          $phoneIP = $ipMatch.Matches.Groups[1].Value
+
           Write-Host "Phone IP: $phoneIP"
 
-          # Connect over ADB TCP
+          # اتصل عبر ADB TCP بعنوان الهاتف المحلي
           adb connect "${phoneIP}:5555"
           if ($LASTEXITCODE -ne 0) {
             Write-Error "ADB TCP connection failed."
             exit 1
           }
+          if (-not $serial) { $serial = "${phoneIP}:5555" }
 
-          # Forward port 5555 over Tailscale to the phone (no admin rights required)
-          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          # إعادة توجيه المنفذ 5555 عبر تلسكال إلى الهاتف (بدون صلاحية أدمن)
           & $ts serve reset | Out-Null
           & $ts serve --bg --yes --tcp 5555 "tcp://${phoneIP}:5555"
           if ($LASTEXITCODE -ne 0) {
@@ -167,10 +190,10 @@ jobs:
             exit 1
           }
 
-          # Save info for later jobs
+          # حفظ المعلومات للوظائف التالية
           "PHONE_IP=$phoneIP" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii
           "ADB_PORT=5555" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
-          "DEVICE_SERIAL=$usb" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
+          "DEVICE_SERIAL=$serial" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
 
       # الخطوة 2: رفع ملف معلومات الوصول كـ Artifact
       - name: حفظ artifact لمعلومات الوصول
