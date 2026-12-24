@@ -30,7 +30,7 @@ jobs:
     steps:
       # الخطوة 1: تنزيل وتثبيت برنامج Tailscale بصمت على الرانر
       - name: تثبيت Tailscale
-        shell: pwsh
+        shell: powershell
         run: |
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
           $installerPath = "$env:TEMP\tailscale.msi"
@@ -40,7 +40,7 @@ jobs:
 
       # الخطوة 2: ربط الرانر بشبكة تلسكال باستخدام المفتاح السري المخزّن في Secrets
       - name: الاتصال بتلسكال
-        shell: pwsh
+        shell: powershell
         env:
           TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
@@ -67,7 +67,7 @@ jobs:
     steps:
       # الخطوة 1: تنزيل أدوات منصة أندرويد (ADB) وإضافتها إلى مسار الأوامر
       - name: تحميل وتثبيت Platform Tools
-        shell: pwsh
+        shell: powershell
         run: |
           $zipPath = "$env:TEMP\platform-tools.zip"
           $installDir = "$env:ProgramFiles\Android\platform-tools"
@@ -78,7 +78,7 @@ jobs:
 
       # الخطوة 2: جلب أحدث إصدار من scrcpy تلقائياً لعرض شاشة الهاتف والتحكم بها
       - name: تثبيت scrcpy تلقائياً
-        shell: pwsh
+        shell: powershell
         run: |
           try {
             $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
@@ -105,7 +105,7 @@ jobs:
     steps:
       # الخطوة 1: عرض الأجهزة المتصلة، تحويل ADB إلى وضع TCP، وفتح إعادة توجيه المنفذ عبر تلسكال
       - name: اكتشاف الهاتف وتفعيل ADB عبر WiFi/USB
-        shell: pwsh
+        shell: powershell
         run: |
           # عرض قائمة الأجهزة الموصولة بالرانر
           Write-Host "--- أجهزة أندرويد متصلة ---"
@@ -161,7 +161,7 @@ jobs:
       # الخطوة 1: التقاط صورة من شاشة الهاتف الحقيقي وحفظها في ملف (إذا فعّلت الخيار)
       - name: التقاط لقطة لشاشة الهاتف
         if: ${{ inputs.capture_screenshot }}
-        shell: pwsh
+        shell: powershell
         run: |
           adb shell screencap -p /sdcard/phone_screen.png
           adb pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
@@ -179,7 +179,7 @@ jobs:
 
       # الخطوة 3: طباعة عناوين الاتصال والأوامر الجاهزة للنسخ
       - name: عرض أمر الاتصال
-        shell: pwsh
+        shell: powershell
         run: |
           $info = Get-Content "$env:GITHUB_WORKSPACE\phone_info.txt" | ConvertFrom-StringData
           $tailscaleIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
@@ -208,7 +208,7 @@ jobs:
     steps:
       # الخطوة 1: حلقة انتظار تُبقي الوظيفة نشطة للمدة التي اخترتها (أو للأبد عند إدخال 0)
       - name: تشغيل رابطة استبقاء
-        shell: pwsh
+        shell: powershell
         run: |
           $minutes = [int]'${{ inputs.keepalive_minutes }}'
           $endTime = if ($minutes -gt 0) { (Get-Date).AddMinutes($minutes) } else { $null }
