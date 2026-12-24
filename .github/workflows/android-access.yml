@@ -38,22 +38,21 @@ jobs:
           Start-Process msiexec.exe -ArgumentList "/i `"$installerPath`" /quiet /norestart" -Wait
           Remove-Item $installerPath -Force
 
-      # الخطوة 2: ربط الرانر بشبكة تلسكال باستخدام المفتاح السري المخزّن في Secrets
+      # الخطوة 2: ربط الرانر بشبكة تلسكال (يستخدم تسجيل الدخول الموجود أو المفتاح السري)
       - name: الاتصال بتلسكال
         shell: powershell
         env:
           TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-          # إذا كان تلسكال مسجّلاً مسبقاً على الرانر نكتفي بضبط الاسم، وإلا نستخدم المفتاح السري إن وُجد
-          $status = & $ts status 2>&1
+          $status = & $ts status 2>$null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "تلسكال متصل مسبقاً؛ جاري ضبط اسم الجهاز فقط..."
+            Write-Host "Tailscale already logged in; setting hostname..."
             & $ts set --hostname=${{ inputs.hostname }}
           } elseif (-not [string]::IsNullOrWhiteSpace($env:TAILSCALE_AUTH_KEY)) {
             & $ts up --authkey="$env:TAILSCALE_AUTH_KEY" --hostname=${{ inputs.hostname }}
           } else {
-            Write-Error "تلسكال غير مسجّل ولا يوجد TAILSCALE_AUTH_KEY في Secrets. سجّل الدخول على الرانر أو أضف السر."
+            Write-Error "Tailscale is not logged in and TAILSCALE_AUTH_KEY secret is empty."
             exit 1
           }
 
@@ -83,16 +82,16 @@ jobs:
           try {
             $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
             $asset = $release.assets | Where-Object { $_.name -match 'scrcpy-win64.*\.zip$' } | Select-Object -First 1
-            if (-not $asset) { throw "لم يتم العثور على حزمة scrcpy-windows" }
+            if (-not $asset) { throw "scrcpy windows package not found" }
             $zipPath = "$env:TEMP\scrcpy.zip"
             $installDir = "$env:ProgramFiles\scrcpy"
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
             Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
             Remove-Item $zipPath -Force
             echo "$installDir" >> $env:GITHUB_PATH
-            Write-Host "تم تثبيت scrcpy بنجاح ($($release.tag_name))"
+            Write-Host "scrcpy installed ($($release.tag_name))"
           } catch {
-            Write-Warning "تعذّر تثبيت scrcpy تلقائياً: $_"
+            Write-Warning "scrcpy install skipped: $_"
           }
 
   # ------------------------------------------------------------------
@@ -107,38 +106,37 @@ jobs:
       - name: اكتشاف الهاتف وتفعيل ADB عبر WiFi/USB
         shell: powershell
         run: |
-          # عرض قائمة الأجهزة الموصولة بالرانر
-          Write-Host "--- أجهزة أندرويد متصلة ---"
+          Write-Host "--- Connected Android devices ---"
           adb devices
 
-          # نقل ADB إلى وضع TCP (المنفذ 5555)
+          # Switch ADB to TCP mode on port 5555
           adb tcpip 5555
           Start-Sleep -Seconds 5
 
-          # جلب عنوان IP للهاتف عبر واجهة WiFi
+          # Get the phone IP over WiFi
           $ipOutput = adb shell "ip addr show wlan0"
           $ipMatch = $ipOutput | Select-String "inet\s+(\d+\.\d+\.\d+\.\d+)/"
           if (-not $ipMatch) {
-            Write-Error "لم يتم اكتشاف عنوان IP للهاتف. تأكد من تفعيل تصحيح USB (USB Debugging) والاتصال بالشبكة."
+            Write-Error "Could not detect phone IP. Enable USB Debugging and connect the phone to WiFi."
             exit 1
           }
           $phoneIP = $ipMatch.Matches.Groups[1].Value
-          Write-Host "عنوان IP للهاتف: $phoneIP"
+          Write-Host "Phone IP: $phoneIP"
 
-          # محاولة الاتصال بالهاتف عبر الشبكة المحلية
+          # Connect over ADB TCP
           adb connect "$phoneIP:5555"
           if ($LASTEXITCODE -ne 0) {
-            Write-Error "فشل الاتصال بالهاتف عبر ADB"
+            Write-Error "ADB TCP connection failed."
             exit 1
           }
 
-          # إعادة توجيه المنفذ 5555 على الرانر إلى الهاتف (ليصل إليه عبر تلسكال)
+          # Forward port 5555 on the runner to the phone (reachable via Tailscale)
           netsh advfirewall firewall delete rule name="ADB-Tailscale" | Out-Null
           netsh advfirewall firewall add rule name="ADB-Tailscale" dir=in action=allow protocol=TCP localport=5555 | Out-Null
           netsh interface portproxy delete v4tov4 listenport=5555 | Out-Null
           netsh interface portproxy add v4tov4 listenport=5555 listenaddress=0.0.0.0 connectaddress=$phoneIP connectport=5555
 
-          # حفظ معلومات الهاتف لاستخدامها في الوظائف التالية
+          # Save info for later jobs
           "PHONE_IP=$phoneIP" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii
           "ADB_PORT=5555" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
 
@@ -166,7 +164,7 @@ jobs:
           adb shell screencap -p /sdcard/phone_screen.png
           adb pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
           adb shell rm /sdcard/phone_screen.png
-          Write-Host "تم حفظ لقطة الشاشة في phone_screen.png"
+          Write-Host "Screenshot saved to phone_screen.png"
 
       # الخطوة 2: رفع لقطة الشاشة لتُعرض مباشرة من صفحة تشغيل الوظيفة
       - name: رفع لقطة الشاشة كـ Artifact
@@ -184,18 +182,16 @@ jobs:
           $info = Get-Content "$env:GITHUB_WORKSPACE\phone_info.txt" | ConvertFrom-StringData
           $tailscaleIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
           Write-Host "`n=========================================="
-          Write-Host "  تم إعداد الوصول إلى هاتف أندرويد!"
+          Write-Host "  Android Phone Access is READY!"
           Write-Host "=========================================="
-          Write-Host "عنوان تلسكال للرارنر ( Server ): $tailscaleIP"
-          Write-Host "عنوان IP للهاتف: $($info.PHONE_IP)"
-          Write-Host "منفذ ADB: $($info.ADB_PORT)"
+          Write-Host "Runner Tailscale IP: $tailscaleIP"
+          Write-Host "Phone IP: $($info.PHONE_IP)"
+          Write-Host "ADB Port: $($info.ADB_PORT)"
           Write-Host ""
-          Write-Host "على حاسوبك الشخصي، نفذ الأوامر التالية:"
-          Write-Host "  1. ثبت Tailscale وانضم لنفس الشبكة (Tailnet)"
-          Write-Host "  2. ثبت ADB و scrcpy"
-          Write-Host "  3. adb connect $tailscaleIP:5555"
-          Write-Host "  4. scrcpy --tcpip=$tailscaleIP:5555   (لرؤية شاشة الهاتف والتحكم بها)"
-          Write-Host "  5. adb shell   (لدخول إلى سطر الأوامر للهاتف)"
+          Write-Host "On your PC (with Tailscale joined to the same tailnet):"
+          Write-Host "  1. adb connect $tailscaleIP:5555"
+          Write-Host "  2. scrcpy --tcpip=$tailscaleIP:5555"
+          Write-Host "  3. adb shell"
           Write-Host "==========================================`n"
 
   # ------------------------------------------------------------------
@@ -212,10 +208,10 @@ jobs:
         run: |
           $minutes = [int]'${{ inputs.keepalive_minutes }}'
           $endTime = if ($minutes -gt 0) { (Get-Date).AddMinutes($minutes) } else { $null }
-          Write-Host "مدة الاستبقاء المختارة: $minutes دقيقة (0 = بلا حد)"
+          Write-Host "Keepalive duration: $minutes minutes (0 = unlimited)"
           while ($true) {
             if ($endTime -and (Get-Date) -ge $endTime) {
-              Write-Host "انتهت مدة الاستبقاء ($minutes دقيقة)."
+              Write-Host "Keepalive duration finished ($minutes minutes)."
               break
             }
             Write-Host "[$(Get-Date)] Android Phone Access Active..."
