@@ -121,14 +121,23 @@ jobs:
           $scrcpyExe = Get-ChildItem "$env:LOCALAPPDATA\scrcpy" -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           $env:PATH = "$adbDir;$($scrcpyExe.DirectoryName);$env:PATH"
           Write-Host "--- Connected Android devices ---"
+          adb disconnect | Out-Null
           adb devices
 
+          # Pick the physical USB device serial (ignore any network entries)
+          $usb = (adb devices | Select-String '^[A-Za-z0-9]+\s+device' | ForEach-Object { ($_ -split '\s+')[0] } | Select-Object -First 1)
+          if (-not $usb) {
+            Write-Error "No USB Android device found."
+            exit 1
+          }
+          Write-Host "Using USB device: $usb"
+
           # Switch ADB to TCP mode on port 5555
-          adb tcpip 5555
+          adb -s "$usb" tcpip 5555
           Start-Sleep -Seconds 5
 
           # Get the phone IP over WiFi
-          $ipOutput = adb shell "ip addr show wlan0"
+          $ipOutput = adb -s "$usb" shell "ip addr show wlan0"
           $ipMatch = $ipOutput | Select-String "inet\s+(\d+\.\d+\.\d+\.\d+)/"
           if (-not $ipMatch) {
             Write-Error "Could not detect phone IP. Enable USB Debugging and connect the phone to WiFi."
@@ -156,6 +165,7 @@ jobs:
           # Save info for later jobs
           "PHONE_IP=$phoneIP" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii
           "ADB_PORT=5555" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
+          "DEVICE_SERIAL=$usb" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
 
       # الخطوة 2: رفع ملف معلومات الوصول كـ Artifact
       - name: حفظ artifact لمعلومات الوصول
@@ -181,9 +191,11 @@ jobs:
           $adbDir = "$env:LOCALAPPDATA\Android\platform-tools"
           $scrcpyExe = Get-ChildItem "$env:LOCALAPPDATA\scrcpy" -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           $env:PATH = "$adbDir;$($scrcpyExe.DirectoryName);$env:PATH"
-          adb shell screencap -p /sdcard/phone_screen.png
-          adb pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
-          adb shell rm /sdcard/phone_screen.png
+          $info = Get-Content "$env:GITHUB_WORKSPACE\phone_info.txt" | ConvertFrom-StringData
+          $dev = $info.DEVICE_SERIAL
+          adb -s "$dev" shell screencap -p /sdcard/phone_screen.png
+          adb -s "$dev" pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
+          adb -s "$dev" shell rm /sdcard/phone_screen.png
           Write-Host "Screenshot saved to phone_screen.png"
 
       # الخطوة 2: رفع لقطة الشاشة لتُعرض مباشرة من صفحة تشغيل الوظيفة
