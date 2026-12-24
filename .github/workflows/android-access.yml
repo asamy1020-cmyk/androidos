@@ -136,11 +136,14 @@ jobs:
             exit 1
           }
 
-          # Forward port 5555 on the runner to the phone (reachable via Tailscale)
-          netsh advfirewall firewall delete rule name="ADB-Tailscale" | Out-Null
-          netsh advfirewall firewall add rule name="ADB-Tailscale" dir=in action=allow protocol=TCP localport=5555 | Out-Null
-          netsh interface portproxy delete v4tov4 listenport=5555 | Out-Null
-          netsh interface portproxy add v4tov4 listenport=5555 listenaddress=0.0.0.0 connectaddress=$phoneIP connectport=5555
+          # Forward port 5555 over Tailscale to the phone (no admin rights required)
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          & $ts serve reset | Out-Null
+          & $ts serve --bg --yes --tcp 5555 "tcp://${phoneIP}:5555"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Tailscale serve TCP forwarder failed."
+            exit 1
+          }
 
           # Save info for later jobs
           "PHONE_IP=$phoneIP" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii
