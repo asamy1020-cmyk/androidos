@@ -69,7 +69,7 @@ jobs:
         shell: powershell
         run: |
           $zipPath = "$env:TEMP\platform-tools.zip"
-          $installDir = "$env:ProgramFiles\Android\platform-tools"
+          $installDir = "$env:LOCALAPPDATA\Android\platform-tools"
           Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath
           Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
           Remove-Item $zipPath -Force
@@ -84,7 +84,7 @@ jobs:
             $asset = $release.assets | Where-Object { $_.name -match 'scrcpy-win64.*\.zip$' } | Select-Object -First 1
             if (-not $asset) { throw "scrcpy windows package not found" }
             $zipPath = "$env:TEMP\scrcpy.zip"
-            $installDir = "$env:ProgramFiles\scrcpy"
+            $installDir = "$env:LOCALAPPDATA\scrcpy"
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
             Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
             Remove-Item $zipPath -Force
