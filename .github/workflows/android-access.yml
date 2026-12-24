@@ -69,11 +69,12 @@ jobs:
         shell: powershell
         run: |
           $zipPath = "$env:TEMP\platform-tools.zip"
-          $installDir = "$env:LOCALAPPDATA\Android\platform-tools"
+          $dest = "$env:LOCALAPPDATA\Android"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
           Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath
-          Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+          Expand-Archive -Path $zipPath -DestinationPath $dest -Force
           Remove-Item $zipPath -Force
-          echo "$installDir" >> $env:GITHUB_PATH
+          echo "$dest\platform-tools" >> $env:GITHUB_PATH
 
       # الخطوة 2: جلب أحدث إصدار من scrcpy تلقائياً لعرض شاشة الهاتف والتحكم بها
       - name: تثبيت scrcpy تلقائياً
@@ -84,11 +85,13 @@ jobs:
             $asset = $release.assets | Where-Object { $_.name -match 'scrcpy-win64.*\.zip$' } | Select-Object -First 1
             if (-not $asset) { throw "scrcpy windows package not found" }
             $zipPath = "$env:TEMP\scrcpy.zip"
-            $installDir = "$env:LOCALAPPDATA\scrcpy"
+            $dest = "$env:LOCALAPPDATA\scrcpy"
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
-            Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+            Expand-Archive -Path $zipPath -DestinationPath $dest -Force
             Remove-Item $zipPath -Force
-            echo "$installDir" >> $env:GITHUB_PATH
+            $exe = Get-ChildItem $dest -Recurse -Filter "scrcpy.exe" | Select-Object -First 1
+            if ($exe) { echo "$($exe.DirectoryName)" >> $env:GITHUB_PATH }
             Write-Host "scrcpy installed ($($release.tag_name))"
           } catch {
             Write-Warning "scrcpy install skipped: $_"
@@ -106,7 +109,9 @@ jobs:
       - name: اكتشاف الهاتف وتفعيل ADB عبر WiFi/USB
         shell: powershell
         run: |
-          $env:PATH = "$env:LOCALAPPDATA\Android\platform-tools;$env:LOCALAPPDATA\scrcpy;$env:PATH"
+          $adbDir = "$env:LOCALAPPDATA\Android\platform-tools"
+          $scrcpyExe = Get-ChildItem "$env:LOCALAPPDATA\scrcpy" -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $env:PATH = "$adbDir;$($scrcpyExe.DirectoryName);$env:PATH"
           Write-Host "--- Connected Android devices ---"
           adb devices
 
@@ -162,7 +167,9 @@ jobs:
         if: ${{ inputs.capture_screenshot }}
         shell: powershell
         run: |
-          $env:PATH = "$env:LOCALAPPDATA\Android\platform-tools;$env:LOCALAPPDATA\scrcpy;$env:PATH"
+          $adbDir = "$env:LOCALAPPDATA\Android\platform-tools"
+          $scrcpyExe = Get-ChildItem "$env:LOCALAPPDATA\scrcpy" -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $env:PATH = "$adbDir;$($scrcpyExe.DirectoryName);$env:PATH"
           adb shell screencap -p /sdcard/phone_screen.png
           adb pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
           adb shell rm /sdcard/phone_screen.png
