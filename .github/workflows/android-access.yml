@@ -19,6 +19,11 @@ on:
         required: true
         default: true
         type: boolean
+      phone_ip:
+        description: 'عنوان IP للهاتف (اختياري) - يُستخدم إذا لم يوجد اتصال USB، مثل 192.168.1.5'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   # ------------------------------------------------------------------
@@ -136,7 +141,14 @@ jobs:
           # ابحث عن جهاز USB حقيقي (تجاهل عنوانات الشبكة)
           $usb = (adb devices | Select-String '^[A-Za-z0-9]+\s+device' | ForEach-Object { ($_ -split '\s+')[0] } | Select-Object -First 1)
 
-          if ($usb) {
+          # التحقق من إدخال IP الهاتف يدوياً من inputs
+          $manualIp = '${{ inputs.phone_ip }}'.Trim()
+          if ($manualIp) {
+            Write-Host "Using manually provided phone IP: $manualIp"
+            $phoneIP = $manualIp
+            $serial = "manual-ip"
+          } else {
+            if ($usb) {
             # حالة USB: تحويل ADB إلى وضع TCP على المنفذ 5555
             Write-Host "Using USB device: $usb"
             adb -s "$usb" tcpip 5555
@@ -170,6 +182,7 @@ jobs:
               Write-Error "No USB device and no existing TCP path. Reconnect the phone via USB once (or plug it in) so tcpip 5555 can be re-enabled."
               exit 1
             }
+          }
           }
 
           Write-Host "Phone IP: $phoneIP"
