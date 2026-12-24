@@ -1,0 +1,213 @@
+name: Android Real Phone Access
+
+# يُشغَّل يدوياً فقط من تبويب Actions -> Run workflow مع إمكانية تخصيص الاسم والمدة
+on:
+  workflow_dispatch:
+    inputs:
+      hostname:
+        description: 'اسم جهازك في شبكة تلسكال (Tailscale)'
+        required: true
+        default: 'android-runner'
+        type: string
+      keepalive_minutes:
+        description: 'مدة إبقاء الاتصال نشطاً بالدقائق (0 = بلا حد حتى الإيقاف اليدوي)'
+        required: true
+        default: '60'
+        type: string
+      capture_screenshot:
+        description: 'التقاط لقطة لشاشة الهاتف تلقائياً ورفعها كـ Artifact'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  # ------------------------------------------------------------------
+  # 1️⃣ تهيئة تلسكال على الرانر (لتصل إلى الهاتف من أي مكان)
+  # ------------------------------------------------------------------
+  configure-tailscale:
+    name: 1️⃣ تثبيت وربط تلسكال
+    runs-on: [self-hosted, android]
+    steps:
+      # الخطوة 1: تنزيل وتثبيت برنامج Tailscale بصمت على الرانر
+      - name: تثبيت Tailscale
+        shell: pwsh
+        run: |
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
+          $installerPath = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i `"$installerPath`" /quiet /norestart" -Wait
+          Remove-Item $installerPath -Force
+
+      # الخطوة 2: ربط الرانر بشبكة تلسكال باستخدام المفتاح السري المخزّن في Secrets
+      - name: الاتصال بتلسكال
+        shell: pwsh
+        env:
+          TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          # اسم الجهاز يُؤخذ من المدخل الذي أدخلته عند تشغيل الوظيفة
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey="$env:TAILSCALE_AUTH_KEY" --hostname=${{ inputs.hostname }}
+
+  # ------------------------------------------------------------------
+  # 2️⃣ تثبيت ADB و scrcpy (أدوات التحكم بالهاتف)
+  # ------------------------------------------------------------------
+  install-adb:
+    name: 2️⃣ تثبيت ADB و scrcpy
+    needs: configure-tailscale
+    runs-on: [self-hosted, android]
+    steps:
+      # الخطوة 1: تنزيل أدوات منصة أندرويد (ADB) وإضافتها إلى مسار الأوامر
+      - name: تحميل وتثبيت Platform Tools
+        shell: pwsh
+        run: |
+          $zipPath = "$env:TEMP\platform-tools.zip"
+          $installDir = "$env:ProgramFiles\Android\platform-tools"
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+          Remove-Item $zipPath -Force
+          echo "$installDir" >> $env:GITHUB_PATH
+
+      # الخطوة 2: جلب أحدث إصدار من scrcpy تلقائياً لعرض شاشة الهاتف والتحكم بها
+      - name: تثبيت scrcpy تلقائياً
+        shell: pwsh
+        run: |
+          try {
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
+            $asset = $release.assets | Where-Object { $_.name -match 'scrcpy-win64.*\.zip$' } | Select-Object -First 1
+            if (-not $asset) { throw "لم يتم العثور على حزمة scrcpy-windows" }
+            $zipPath = "$env:TEMP\scrcpy.zip"
+            $installDir = "$env:ProgramFiles\scrcpy"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+            Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+            Remove-Item $zipPath -Force
+            echo "$installDir" >> $env:GITHUB_PATH
+            Write-Host "تم تثبيت scrcpy بنجاح ($($release.tag_name))"
+          } catch {
+            Write-Warning "تعذّر تثبيت scrcpy تلقائياً: $_"
+          }
+
+  # ------------------------------------------------------------------
+  # 3️⃣ ربط الهاتف الحقيقي وتفعيل ADB عبر الشبكة
+  # ------------------------------------------------------------------
+  connect-android:
+    name: 3️⃣ ربط الهاتف وتفعيل ADB-over-TCP
+    needs: install-adb
+    runs-on: [self-hosted, android]
+    steps:
+      # الخطوة 1: عرض الأجهزة المتصلة، تحويل ADB إلى وضع TCP، وفتح إعادة توجيه المنفذ عبر تلسكال
+      - name: اكتشاف الهاتف وتفعيل ADB عبر WiFi/USB
+        shell: pwsh
+        run: |
+          # عرض قائمة الأجهزة الموصولة بالرانر
+          Write-Host "--- أجهزة أندرويد متصلة ---"
+          adb devices
+
+          # نقل ADB إلى وضع TCP (المنفذ 5555)
+          adb tcpip 5555
+          Start-Sleep -Seconds 5
+
+          # جلب عنوان IP للهاتف عبر واجهة WiFi
+          $ipOutput = adb shell "ip addr show wlan0"
+          $ipMatch = $ipOutput | Select-String "inet\s+(\d+\.\d+\.\d+\.\d+)/"
+          if (-not $ipMatch) {
+            Write-Error "لم يتم اكتشاف عنوان IP للهاتف. تأكد من تفعيل تصحيح USB (USB Debugging) والاتصال بالشبكة."
+            exit 1
+          }
+          $phoneIP = $ipMatch.Matches.Groups[1].Value
+          Write-Host "عنوان IP للهاتف: $phoneIP"
+
+          # محاولة الاتصال بالهاتف عبر الشبكة المحلية
+          adb connect "$phoneIP:5555"
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "فشل الاتصال بالهاتف عبر ADB"
+            exit 1
+          }
+
+          # إعادة توجيه المنفذ 5555 على الرانر إلى الهاتف (ليصل إليه عبر تلسكال)
+          netsh advfirewall firewall delete rule name="ADB-Tailscale" | Out-Null
+          netsh advfirewall firewall add rule name="ADB-Tailscale" dir=in action=allow protocol=TCP localport=5555 | Out-Null
+          netsh interface portproxy delete v4tov4 listenport=5555 | Out-Null
+          netsh interface portproxy add v4tov4 listenport=5555 listenaddress=0.0.0.0 connectaddress=$phoneIP connectport=5555
+
+          # حفظ معلومات الهاتف لاستخدامها في الوظائف التالية
+          "PHONE_IP=$phoneIP" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii
+          "ADB_PORT=5555" | Out-File -FilePath "$env:GITHUB_WORKSPACE\phone_info.txt" -Encoding ascii -Append
+
+      # الخطوة 2: رفع ملف معلومات الوصول كـ Artifact
+      - name: حفظ artifact لمعلومات الوصول
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-access-info
+          path: phone_info.txt
+          retention-days: 1
+
+  # ------------------------------------------------------------------
+  # 4️⃣ عرض بيانات الوصول ولقطة من شاشة الهاتف
+  # ------------------------------------------------------------------
+  show-access-info:
+    name: 4️⃣ عرض بيانات الوصول
+    needs: connect-android
+    runs-on: [self-hosted, android]
+    steps:
+      # الخطوة 1: التقاط صورة من شاشة الهاتف الحقيقي وحفظها في ملف (إذا فعّلت الخيار)
+      - name: التقاط لقطة لشاشة الهاتف
+        if: ${{ inputs.capture_screenshot }}
+        shell: pwsh
+        run: |
+          adb shell screencap -p /sdcard/phone_screen.png
+          adb pull /sdcard/phone_screen.png "$env:GITHUB_WORKSPACE\phone_screen.png"
+          adb shell rm /sdcard/phone_screen.png
+          Write-Host "تم حفظ لقطة الشاشة في phone_screen.png"
+
+      # الخطوة 2: رفع لقطة الشاشة لتُعرض مباشرة من صفحة تشغيل الوظيفة
+      - name: رفع لقطة الشاشة كـ Artifact
+        if: ${{ inputs.capture_screenshot }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-screen
+          path: phone_screen.png
+          retention-days: 1
+
+      # الخطوة 3: طباعة عناوين الاتصال والأوامر الجاهزة للنسخ
+      - name: عرض أمر الاتصال
+        shell: pwsh
+        run: |
+          $info = Get-Content "$env:GITHUB_WORKSPACE\phone_info.txt" | ConvertFrom-StringData
+          $tailscaleIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+          Write-Host "`n=========================================="
+          Write-Host "  تم إعداد الوصول إلى هاتف أندرويد!"
+          Write-Host "=========================================="
+          Write-Host "عنوان تلسكال للرارنر ( Server ): $tailscaleIP"
+          Write-Host "عنوان IP للهاتف: $($info.PHONE_IP)"
+          Write-Host "منفذ ADB: $($info.ADB_PORT)"
+          Write-Host ""
+          Write-Host "على حاسوبك الشخصي، نفذ الأوامر التالية:"
+          Write-Host "  1. ثبت Tailscale وانضم لنفس الشبكة (Tailnet)"
+          Write-Host "  2. ثبت ADB و scrcpy"
+          Write-Host "  3. adb connect $tailscaleIP:5555"
+          Write-Host "  4. scrcpy --tcpip=$tailscaleIP:5555   (لرؤية شاشة الهاتف والتحكم بها)"
+          Write-Host "  5. adb shell   (لدخول إلى سطر الأوامر للهاتف)"
+          Write-Host "==========================================`n"
+
+  # ------------------------------------------------------------------
+  # 5️⃣ إبقاء الاتصال نشطاً
+  # ------------------------------------------------------------------
+  keepalive:
+    name: 5️⃣ الإبقاء على الاتصال
+    needs: show-access-info
+    runs-on: [self-hosted, android]
+    steps:
+      # الخطوة 1: حلقة انتظار تُبقي الوظيفة نشطة للمدة التي اخترتها (أو للأبد عند إدخال 0)
+      - name: تشغيل رابطة استبقاء
+        shell: pwsh
+        run: |
+          $minutes = [int]'${{ inputs.keepalive_minutes }}'
+          $endTime = if ($minutes -gt 0) { (Get-Date).AddMinutes($minutes) } else { $null }
+          Write-Host "مدة الاستبقاء المختارة: $minutes دقيقة (0 = بلا حد)"
+          while ($true) {
+            if ($endTime -and (Get-Date) -ge $endTime) {
+              Write-Host "انتهت مدة الاستبقاء ($minutes دقيقة)."
+              break
+            }
+            Write-Host "[$(Get-Date)] Android Phone Access Active..."
+            Start-Sleep -Seconds 60
+          }
