@@ -146,7 +146,6 @@ jobs:
           if ($manualIp) {
             Write-Host "Using manually provided phone IP: $manualIp"
             $phoneIP = $manualIp
-            $serial = "manual-ip"
           } else {
             if ($usb) {
             # حالة USB: تحويل ADB إلى وضع TCP على المنفذ 5555
