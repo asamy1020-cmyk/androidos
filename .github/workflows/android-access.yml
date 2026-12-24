@@ -70,10 +70,15 @@ jobs:
         run: |
           $zipPath = "$env:TEMP\platform-tools.zip"
           $dest = "$env:LOCALAPPDATA\Android"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath
-          Expand-Archive -Path $zipPath -DestinationPath $dest -Force
-          Remove-Item $zipPath -Force
+          $adbExe = "$dest\platform-tools\adb.exe"
+          if (-not (Test-Path $adbExe)) {
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
+            Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile $zipPath
+            Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+            Remove-Item $zipPath -Force
+          } else {
+            Write-Host "ADB already installed; skipping download."
+          }
           echo "$dest\platform-tools" >> $env:GITHUB_PATH
 
       # الخطوة 2: جلب أحدث إصدار من scrcpy تلقائياً لعرض شاشة الهاتف والتحكم بها
@@ -84,13 +89,16 @@ jobs:
             $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest"
             $asset = $release.assets | Where-Object { $_.name -match 'scrcpy-win64.*\.zip$' } | Select-Object -First 1
             if (-not $asset) { throw "scrcpy windows package not found" }
-            $zipPath = "$env:TEMP\scrcpy.zip"
             $dest = "$env:LOCALAPPDATA\scrcpy"
-            New-Item -ItemType Directory -Force -Path $dest | Out-Null
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
-            Expand-Archive -Path $zipPath -DestinationPath $dest -Force
-            Remove-Item $zipPath -Force
-            $exe = Get-ChildItem $dest -Recurse -Filter "scrcpy.exe" | Select-Object -First 1
+            $exe = Get-ChildItem $dest -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) {
+              $zipPath = "$env:TEMP\scrcpy.zip"
+              New-Item -ItemType Directory -Force -Path $dest | Out-Null
+              Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zipPath
+              Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+              Remove-Item $zipPath -Force
+              $exe = Get-ChildItem $dest -Recurse -Filter "scrcpy.exe" | Select-Object -First 1
+            }
             if ($exe) { echo "$($exe.DirectoryName)" >> $env:GITHUB_PATH }
             Write-Host "scrcpy installed ($($release.tag_name))"
           } catch {
