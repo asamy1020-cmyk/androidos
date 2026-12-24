@@ -130,7 +130,7 @@ jobs:
           Write-Host "Phone IP: $phoneIP"
 
           # Connect over ADB TCP
-          adb connect "$phoneIP:5555"
+          adb connect "${phoneIP}:5555"
           if ($LASTEXITCODE -ne 0) {
             Write-Error "ADB TCP connection failed."
             exit 1
